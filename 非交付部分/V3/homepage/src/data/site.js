@@ -7,7 +7,7 @@
 
 // 资源 base 前缀：兼容本地 dev('/') 与 GitHub Pages('/homepage/')
 // import.meta.env.BASE_URL 与 vite.config.js 的 base 保持一致
-const asset = (p) => `${import.meta.env.BASE_URL}${p.replace(/^\//, '')}`
+const asset = (p) => `${import.meta.env?.BASE_URL ?? '/'}${p.replace(/^\//, '')}`
 
 // ---- 站点信息 ----
 export const site = {

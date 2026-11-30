@@ -1,69 +1,54 @@
-import { describe, it, expect, vi } from 'vitest'
+import { describe, expect, it, vi, afterEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import ChatBot from '../src/components/ChatBot.vue'
 
-// 回答内嵌项目链接卡：回答文本里提到项目 → 气泡下方自动出现详情页链接卡
-// （词条没手写 links 也能自动带路；手写过的不会重复）。
-describe('ChatBot 项目自动链接卡', () => {
-  function mountBot() {
-    return mount(ChatBot, {
-      global: {
-        // RouterLink 替身：把 to 透传成 href，方便断言
-        stubs: {
-          RouterLink: {
-            props: ['to'],
-            template: '<a :href="to"><slot /></a>',
-          },
-        },
-      },
-    })
-  }
+afterEach(() => vi.unstubAllGlobals())
+async function openChat() {
+  const w = mount(ChatBot, {global: {stubs: {
+    RouterLink: {props: ['to'], template: '<a :href="to"><slot /></a>'},
+  }}})
+  await w.find('.bot-fab').trigger('click')
+  return w
+}
+async function ask(w, question) {
+  await w.find('form input').setValue(question)
+  await w.find('form').trigger('submit')
+  await flushPromises()
+}
+const ok = {ok:true, json:async()=>({answer:'我做了《为官一方》。',links:[{label:'游戏',to:'/project/weiguan-yifang'}]})}
 
-  // 快进打字机：把 setInterval 计时全部走完
-  async function askAndFinish(w, question) {
-    await w.find('.bot-fab').trigger('click')
-    await flushPromises()
-    await w.find('form.bot-input input').setValue(question)
-    await w.find('form.bot-input').trigger('submit')
-    vi.advanceTimersByTime(60_000)
-    await flushPromises()
-  }
-
-  it('提到《为官一方》但没手写 links 的回答，自动附上项目链接卡', async () => {
-    vi.useFakeTimers()
-    const w = mountBot()
-    // 「这个网站怎么逛？」词条提到游戏但没配 links → 自动带路
-    await askAndFinish(w, '这个网站怎么逛')
-
-    const cards = w.findAll('.bot-link-btn')
-    const hrefs = cards.map((c) => c.attributes('href'))
-    expect(hrefs).toContain('/project/weiguan-yifang')
-    const game = cards.find((c) => c.attributes('href') === '/project/weiguan-yifang')
-    expect(game.text()).toContain('为官一方')
-    vi.useRealTimers()
+describe('云端分身', () => {
+  it('把自由提问和最近的完整轮次送到模型，来源卡去重', async () => {
+    const api = vi.fn().mockResolvedValue(ok)
+    vi.stubGlobal('fetch',api)
+    const w = await openChat()
+    await ask(w,'一个新问题')
+    await ask(w,'其中你负责什么？')
+    expect(JSON.parse(api.mock.calls[1][1].body).messages.map(m=>m.content))
+      .toEqual(['一个新问题','我做了《为官一方》。','其中你负责什么？'])
+    expect(w.findAll('.bot-link-btn')).toHaveLength(2)
+    expect(w.find('.bot-link-btn').attributes('href')).toBe('/project/weiguan-yifang')
+    w.unmount()
   })
-
-  it('词条手写的 links 保留，自动链接不与之重复', async () => {
-    vi.useFakeTimers()
-    const w = mountBot()
-    // 「第四个：《为官一方》是什么？」手写 link 已指向 /project/weiguan-yifang → 自动卡去重
-    await askAndFinish(w, '第四个：《为官一方》是什么')
-
-    const hrefs = w.findAll('.bot-link-btn').map((c) => c.attributes('href'))
-    const dupes = hrefs.filter((h, i) => hrefs.indexOf(h) !== i)
-    expect(dupes).toEqual([]) // 无重复
-    expect(hrefs).toContain('/project/weiguan-yifang') // 手写那条保留
-    vi.useRealTimers()
+  it('接口失败可以重试，失败不进入后续上下文', async () => {
+    const api = vi.fn().mockResolvedValueOnce({ok:false,status:503}).mockResolvedValue(ok)
+    vi.stubGlobal('fetch',api)
+    const w = await openChat()
+    await ask(w,'希望了解你的游戏')
+    expect(w.text()).toContain('暂时无法连接模型')
+    await w.find('.bot-msg button').trigger('click')
+    await flushPromises()
+    expect(JSON.parse(api.mock.calls[1][1].body).messages).toHaveLength(1)
+    expect(w.text()).toContain('我做了《为官一方》')
+    w.unmount()
   })
-
-  it('没提到项目的回答不多附链接卡', async () => {
-    vi.useFakeTimers()
-    const w = mountBot()
-    await askAndFinish(w, '你的联系方式是什么')
-
-    const hrefs = w.findAll('.bot-link-btn').map((c) => c.attributes('href'))
-    // 联系方式回答不含项目名，不应出现任何 /project/ 卡
-    expect(hrefs.some((h) => h.startsWith('/project/'))).toBe(false)
-    vi.useRealTimers()
+  it('推荐问题也调用模型', async () => {
+    const api = vi.fn().mockResolvedValue(ok)
+    vi.stubGlobal('fetch',api)
+    const w = await openChat()
+    await w.find('.bot-quick-chip').trigger('click')
+    await flushPromises()
+    expect(api).toHaveBeenCalledOnce()
+    w.unmount()
   })
 })

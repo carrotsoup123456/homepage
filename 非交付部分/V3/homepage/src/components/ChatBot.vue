@@ -1,21 +1,7 @@
 <script setup>
-// ======================================================
-// 数字分身聊天窗（v2：智能检索引擎版）
-// - 匹配逻辑在 src/data/bot.js（纯函数，已单测覆盖）
-// - 能力：同义词 / 错别字容错 / did-you-mean 确认 /
-//   「第二个·下一个」序数追问 / 智能兜底候选 / 答案带跳转按钮
-// - 隐私不变：全部匹配在本机完成，不上传输入，关掉就没
-// ======================================================
 import { ref, computed, nextTick, onMounted, onBeforeUnmount } from 'vue'
-import { match } from '../data/bot.js'
-import {
-  botName,
-  botQa,
-  botFallback,
-  botDidYouMean,
-  botWelcome,
-  PROJECT_ORDER,
-} from '../data/bot-qa.js'
+const botName = '小康分身'
+const chatEndpoint = 'https://xiaokang-homepage-chat.jadepony8.chatgpt.site/api/chat'
 
 // ---- 项目自动带路 ----
 // 回答文本里提到某个项目 → 自动在气泡下方附上「详情页链接卡」，
@@ -67,8 +53,7 @@ const quickQuestions = [
   '有什么可以试玩的？',
   '他未来有什么打算？',
   '他有什么兴趣爱好？',
-  '他有对象吗？',
-  '你喜欢什么类型的？',
+  '你在 Carbon Brain 里负责什么？',
 ]
 const quickRef = ref(null)
 // 左右箭头状态：只在有横向滚动余地时显示；到边禁用对应箭头
@@ -103,156 +88,48 @@ function quickScroll(dir) {
   el.scrollBy({ left: dir * step, behavior: 'smooth' })
 }
 
-// 对话上下文：接住「第二个 / 下一个」这类追问
-const context = ref({ type: 'none', idx: 0, projectIds: PROJECT_ORDER })
+const messages = ref([{ from: 'bot', text: '我是刘博康的 AI 分身。想了解我的项目、读书笔记或乐队经历，都可以问我。' }])
+const history = []
+let activeRequest
 
-// 消息：{ from:'bot'|'me', text, suggest?, candidates?, links?, fullText? }
-const messages = ref([{ from: 'bot', text: botWelcome.a, suggest: botWelcome.suggest }])
-
-const reducedMotion =
-  typeof window !== 'undefined' &&
-  window.matchMedia &&
-  window.matchMedia('(prefers-reduced-motion: reduce)').matches
-
-let typeTimer = null
-function stopTyping() {
-  if (typeTimer) {
-    clearInterval(typeTimer)
-    typeTimer = null
-  }
-  typing.value = false
-}
-
-// 打字机效果：逐字出现；reduced-motion、页面不可见（后台标签定时器被冻结）或打断时直接给全文
-function typewrite(msg, done) {
-  const pageHidden = typeof document !== 'undefined' && document.hidden
-  if (reducedMotion || pageHidden) {
-    msg.text = msg.fullText
-    finishType(msg)
-    done?.()
-    return
-  }
+async function sendText(value) {
+  const question = value.trim()
+  if (!question || typing.value) return
   typing.value = true
-  let i = 0
-  const step = 2 // 每次吐出 2 字
-  typeTimer = setInterval(() => {
-    i += step
-    if (i >= msg.fullText.length) {
-      msg.text = msg.fullText
-      stopTyping()
-      finishType(msg)
-      done?.()
-    } else {
-      msg.text = msg.fullText.slice(0, i)
-      scrollToEnd()
-    }
-  }, 24)
-}
-
-// 打完后才显示追问 chip 和按钮（避免用户点错半截内容）
-function finishType(msg) {
-  msg.ready = true
-  scrollToEnd()
-}
-
-function reply(rawText) {
-  const r = match(rawText, botQa, context.value)
-  if (r.contextUpdate) context.value = { ...context.value, ...r.contextUpdate }
-
-  if (r.kind === 'empty') return
-
-  if (r.kind === 'answer') {
-    const suggest = [...(r.entry.suggest || [])]
-    if (r.also) suggest.push(r.also.q) // 多意图：另一个强命中作为追问
-    // 链接 = 词条手写 links + 自动识别的项目卡（去重，手动优先）
-    const manual = r.entry.links || []
-    const seen = new Set(manual.map((l) => l.to))
-    const links = [...manual, ...autoProjectLinks(r.entry.a).filter((l) => !seen.has(l.to))]
-    const msg = {
-      from: 'bot',
-      text: '',
-      fullText: r.entry.a,
-      suggest: suggest.length ? suggest : undefined,
-      links: links.length ? links : undefined,
-      ready: false,
-    }
-    messages.value.push(msg)
-    scrollToEnd()
-    typewrite(msg)
-    return
-  }
-
-  if (r.kind === 'out-of-range') {
-    const msg = {
-      from: 'bot',
-      text: '',
-      fullText: `一共就 ${r.total} 个项目，都介绍完啦。想再听哪个，说序号或名字都行。`,
-      suggest: ['第一个', '第三个', '哪个项目最难？'],
-      ready: false,
-    }
-    messages.value.push(msg)
-    scrollToEnd()
-    typewrite(msg)
-    return
-  }
-
-  if (r.kind === 'did-you-mean') {
-    const msg = {
-      from: 'bot',
-      text: '',
-      fullText: botDidYouMean,
-      candidates: r.candidates.map((e) => e.q),
-      ready: false,
-    }
-    messages.value.push(msg)
-    scrollToEnd()
-    typewrite(msg)
-    return
-  }
-
-  // fallback：动态候选（引擎挑最接近的），挑不出就用保底建议
-  const cands = (r.candidates || []).map((e) => e.q)
-  const msg = {
-    from: 'bot',
-    text: '',
-    fullText: r.candidates?.length ? botFallback.a : '这个我还没学会答……换个说法，或者试试这些：',
-    candidates: cands.length ? cands : botFallback.suggest,
-    ready: false,
-  }
-  messages.value.push(msg)
-  scrollToEnd()
-  typewrite(msg)
-}
-
-function send() {
-  sendText(input.value)
-}
-
-// 固定问题栏点击：等同在输入框里发问
-function askQuick(q) {
-  sendText(q)
-}
-
-function sendText(text) {
-  const t = text.trim()
-  if (!t || typing.value) return
-  stopTyping()
-  messages.value.push({ from: 'me', text: t })
   input.value = ''
+  messages.value.push({ from: 'me', text: question })
   scrollToEnd()
-  setTimeout(() => reply(t), 300)
-}
-
-// 点 chip（追问/候选）：等同输入该问句
-function askSuggestion(q) {
-  if (typing.value) return
-  stopTyping()
-  // chip 上显示的是问句（如「第二个：股票量化软件是什么？」），
-  // 直接拿去匹配可能受冒号前缀影响——先剥掉「第N个：」前缀
-  const cleaned = q.replace(/^第[一二三四五1-5]个[:：]/, '')
-  messages.value.push({ from: 'me', text: q })
-  scrollToEnd()
-  setTimeout(() => reply(cleaned), 300)
+  activeRequest = new AbortController()
+  const timer = setTimeout(() => activeRequest?.abort(), 48000)
+  const turn = { role: 'user', content: question }
+  try {
+    const result = await fetch(chatEndpoint, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ messages: [...history, turn] }),
+      signal: activeRequest.signal,
+      credentials: 'omit',
+    })
+    if (result.status === 429) throw new Error('提问有点密，请稍后再试。')
+    if (!result.ok) throw new Error('暂时无法连接模型，请稍后重试。')
+    const { answer, links } = await result.json()
+    if (typeof answer !== 'string' || !answer.trim()) throw new Error('模型没有返回回答，请重试。')
+    const cards = (Array.isArray(links) ? links : []).filter(l =>
+      typeof l?.label === 'string' && /^\/(?:$|about$|project\/[a-z0-9-]+$|knowledge\/note\/[a-z0-9-]+$)/.test(l.to))
+    const targets = new Set(cards.map(l => l.to))
+    messages.value.push({ from: 'bot', text: answer, ready: true,
+      links: [...cards, ...autoProjectLinks(answer).filter(l => !targets.has(l.to))] })
+    history.push(turn, { role: 'assistant', content: answer.slice(0, 1600) })
+    if (history.length > 6) history.splice(0, 2)
+  } catch (error) {
+    const text = error.name === 'Error' ? error.message : '暂时连不上模型，请稍后重试。'
+    messages.value.push({ from: 'bot', text, retry: question })
+  } finally {
+    clearTimeout(timer)
+    activeRequest = null
+    typing.value = false
+    scrollToEnd()
+  }
 }
 
 async function scrollToEnd() {
@@ -274,8 +151,6 @@ async function toggle() {
     await nextTick()
     updateQuickArrows()
     inputEl.value?.focus()
-  } else {
-    stopTyping()
   }
 }
 
@@ -294,7 +169,7 @@ onBeforeUnmount(() => {
   clearTimeout(hintTimer)
   window.removeEventListener('scroll', onFabScroll)
   document.removeEventListener('keydown', onKeydown)
-  stopTyping()
+  activeRequest?.abort()
 })
 </script>
 
@@ -340,7 +215,7 @@ onBeforeUnmount(() => {
         <span class="bot-avatar" aria-hidden="true">🥕</span>
         <div>
           <p class="bot-name">{{ botName }}</p>
-          <p class="bot-tag">检索式分身 · 对话不上传</p>
+          <p class="bot-tag">AI 对话 · 问题及近期对话会发送给云端模型</p>
         </div>
       </header>
 
@@ -352,7 +227,7 @@ onBeforeUnmount(() => {
           :class="m.from === 'me' ? 'from-me' : 'from-bot'"
         >
           <p class="bot-bubble">
-            {{ m.text }}<span v-if="m.fullText && !m.ready" class="bot-caret" aria-hidden="true">▍</span>
+            {{ m.text }}
           </p>
 
           <!-- 站内跳转链接卡（打完字才显示）：提到项目时自动带路 -->
@@ -368,30 +243,9 @@ onBeforeUnmount(() => {
             >
           </div>
 
-          <!-- 追问 chip / 候选 chip -->
-          <div v-if="m.ready && m.suggest && m.suggest.length" class="bot-suggest">
-            <button
-              v-for="q in m.suggest"
-              :key="q"
-              type="button"
-              class="bot-chip"
-              @click="askSuggestion(q)"
-            >
-              {{ q }}
-            </button>
-          </div>
-          <div v-if="m.ready && m.candidates && m.candidates.length" class="bot-suggest">
-            <button
-              v-for="q in m.candidates"
-              :key="q"
-              type="button"
-              class="bot-chip"
-              @click="askSuggestion(q)"
-            >
-              {{ q }}
-            </button>
-          </div>
+          <button v-if="m.retry" type="button" class="bot-chip" :disabled="typing" @click="sendText(m.retry)">重试</button>
         </div>
+        <p v-if="typing" class="bot-bubble" role="status">正在查资料并回答…</p>
       </div>
 
       <!-- 固定问题栏：点一下直接发问（左右箭头/滚轮/触摸均可横滑） -->
@@ -412,7 +266,7 @@ onBeforeUnmount(() => {
             class="bot-chip bot-quick-chip"
             :class="{ 'bot-quick-main': q === '我可以问什么问题？' }"
             :disabled="typing"
-            @click="askQuick(q)"
+            @click="sendText(q)"
           >
             {{ q }}
           </button>
@@ -427,16 +281,16 @@ onBeforeUnmount(() => {
         >›</button>
       </div>
 
-      <form class="bot-input" @submit.prevent="send">
+      <form class="bot-input" @submit.prevent="sendText(input)">
         <input
           ref="inputEl"
           v-model="input"
           type="text"
           placeholder="问点什么…"
           aria-label="输入想问的问题"
-          maxlength="100"
+          maxlength="400"
         />
-        <button type="submit" class="bot-send" aria-label="发送">➤</button>
+        <button type="submit" class="bot-send" :disabled="typing || !input.trim()" aria-label="发送">➤</button>
       </form>
     </section>
   </Transition>
