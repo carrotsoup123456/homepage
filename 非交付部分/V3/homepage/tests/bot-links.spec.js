@@ -35,7 +35,7 @@ describe('云端分身', () => {
     vi.stubGlobal('fetch',api)
     const w = await openChat()
     await ask(w,'希望了解你的游戏')
-    expect(w.text()).toContain('暂时无法连接模型')
+    expect(w.text()).toContain('问答服务暂时无法生成回复')
     await w.find('.bot-msg button').trigger('click')
     await flushPromises()
     expect(JSON.parse(api.mock.calls[1][1].body).messages).toHaveLength(1)

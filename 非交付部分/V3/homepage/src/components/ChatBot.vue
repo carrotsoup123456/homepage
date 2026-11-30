@@ -1,7 +1,7 @@
 <script setup>
 import { ref, computed, nextTick, onMounted, onBeforeUnmount } from 'vue'
 const botName = '小康分身'
-const chatEndpoint = 'https://xiaokang-homepage-chat.jadepony8.chatgpt.site/api/chat'
+const chatEndpoint = 'https://carrotsoup-xiaokang-homepage-chat.ms.show/api/chat'
 
 // ---- 项目自动带路 ----
 // 回答文本里提到某个项目 → 自动在气泡下方附上「详情页链接卡」，
@@ -110,8 +110,8 @@ async function sendText(value) {
       signal: activeRequest.signal,
       credentials: 'omit',
     })
-    if (result.status === 429) throw new Error('提问有点密，请稍后再试。')
-    if (!result.ok) throw new Error('暂时无法连接模型，请稍后重试。')
+    if (result.status === 429) throw new Error('服务暂时繁忙，请稍后重试。')
+    if (!result.ok) throw new Error('问答服务暂时无法生成回复，请稍后重试。')
     const { answer, links } = await result.json()
     if (typeof answer !== 'string' || !answer.trim()) throw new Error('模型没有返回回答，请重试。')
     const cards = (Array.isArray(links) ? links : []).filter(l =>
@@ -122,7 +122,9 @@ async function sendText(value) {
     history.push(turn, { role: 'assistant', content: answer.slice(0, 1600) })
     if (history.length > 6) history.splice(0, 2)
   } catch (error) {
-    const text = error.name === 'Error' ? error.message : '暂时连不上模型，请稍后重试。'
+    let text = '浏览器未能连接问答服务，请稍后重试。'
+    if (error.name === 'AbortError') text = '等待回复超时，请重试。'
+    if (error.name === 'Error') text = error.message
     messages.value.push({ from: 'bot', text, retry: question })
   } finally {
     clearTimeout(timer)
