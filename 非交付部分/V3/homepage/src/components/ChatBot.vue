@@ -1,7 +1,23 @@
 <script setup>
 import { ref, computed, nextTick, onMounted, onBeforeUnmount } from 'vue'
 const botName = '小康分身'
-const chatEndpoint = 'https://carrotsoup-xiaokang-homepage-chat.ms.show/api/chat'
+const primaryEndpoint = 'https://carrotsoup-xiaokang-homepage-chat.ms.show/api/chat'
+const backupEndpoint = 'https://xiaokang-homepage-chat.jadepony8.chatgpt.site/api/chat'
+let preferredEndpoint = primaryEndpoint
+
+async function requestAnswer(options) {
+  const first = preferredEndpoint
+  try {
+    return await fetch(first, options)
+  } catch (error) {
+    // Browser transport failures can be specific to the hostname on this network.
+    if (options.signal.aborted || error.name !== 'TypeError') throw error
+    const alternate = first === primaryEndpoint ? backupEndpoint : primaryEndpoint
+    const response = await fetch(alternate, options)
+    if (response.ok) preferredEndpoint = alternate
+    return response
+  }
+}
 
 // ---- 项目自动带路 ----
 // 回答文本里提到某个项目 → 自动在气泡下方附上「详情页链接卡」，
@@ -103,7 +119,7 @@ async function sendText(value) {
   const timer = setTimeout(() => activeRequest?.abort(), 48000)
   const turn = { role: 'user', content: question }
   try {
-    const result = await fetch(chatEndpoint, {
+    const result = await requestAnswer({
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ messages: [...history, turn] }),
